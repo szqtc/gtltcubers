@@ -3,7 +3,7 @@ name: Build binaries
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v**']
   workflow_dispatch:
 
 permissions:
@@ -45,13 +45,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p "target/dist/$PACKAGE"
-          cp target/release/gtltcubers README.md LICENSE "target/dist/$PACKAGE/"
+          cp target/release/gtltcubers README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES "target/dist/$PACKAGE/"
           cd target/dist
           tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
           shasum -a 256 "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
           shasum -a 256 -c "$PACKAGE.tar.gz.sha256"
           mkdir -p verify
           tar -xzf "$PACKAGE.tar.gz" -C verify
+          cmp ../../THIRD_PARTY_NOTICES "verify/$PACKAGE/THIRD_PARTY_NOTICES"
           "verify/$PACKAGE/gtltcubers" --version
           "verify/$PACKAGE/gtltcubers" --help
 
@@ -64,3 +65,34 @@ jobs:
             target/dist/*.sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gtltcubers-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify and publish all four platforms
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          assets=()
+          for platform in linux-x86_64 linux-arm64 macos-x86_64 macos-arm64; do
+            archive="gtltcubers-$platform.tar.gz"
+            test -s "$archive"
+            sha256sum --check --strict "$archive.sha256"
+            assets+=("$archive" "$archive.sha256")
+          done
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${assets[@]}"
