@@ -1,8 +1,26 @@
 # gtltcubers
 
 用 Rust 从 Fermi LAT 的 FT1/GTI 和 FT2 文件生成全天 livetime cube。沿用
-`dpltcubers` 的命令行、Rust 库、可选 PyO3 接口和按像素分线程的计算方式。
+`dpltcubers` 的命令行、Rust 库和按像素分线程的计算方式。
 使用 Rust 2024 和内置 CFITSIO 源码构建，需要 C 编译器与 make。
+
+## 下载预编译程序
+
+在 GitHub 的 Actions 页面选择 **Build binaries**，打开成功的运行记录，从 Artifacts 下载对应系统和架构的压缩包。工作流在推送到 main、推送以 v 开头的标签或手动运行时构建。
+
+| 系统 | x86_64 | ARM64 |
+|---|---|---|
+| Linux | `gtltcubers-linux-x86_64` | `gtltcubers-linux-arm64` |
+| macOS | `gtltcubers-macos-x86_64` | `gtltcubers-macos-arm64` |
+
+解开下载的 ZIP 后，在含有 `.tar.gz` 和 `.sha256` 的目录中运行以下命令。示例使用 Apple Silicon 版本，其他平台请替换第一行的名称。
+
+```sh
+pkg=gtltcubers-macos-arm64
+shasum -a 256 -c "$pkg.tar.gz.sha256"
+tar -xzf "$pkg.tar.gz"
+"./$pkg/gtltcubers" --help
+```
 
 ## 编译和运行
 
@@ -28,7 +46,7 @@ target/release/gtltcubers -e ../tests/3C279_gti.fits -s ../tests/sc.fits \
 - `dcostheta` 给出分箱数 floor(1/dcostheta)，也可用 `thetabins` 直接指定。第 i 个边界为 1 − (i/N)²。只计算 cosθ > 0 的方向。
 - `phibins` 默认为 0。正值启用 SCX，方位角折叠至 0–45°。每个像素的 COSBINS 先存放 N 个不区分方位角的值，再依次存放各方位角的 N 个值。
 - `zmin` 和 `zmax` 默认分别为 0° 和 180°。`nthreads` 默认为 1，最多使用可用逻辑核数。线程池按 NESTED 像素块动态分配任务，每个像素保持原有的 SC 行累加顺序。
-- 默认 `chatter=2`，在交互终端用一条进度条显示所有线程的计算进度、耗时和预计剩余时间。按已处理的 SC 行数和像素数的乘积统计，包含整块跳过的像素，不含读写 FITS 的时间。设置 `chatter=1` 仅显示警告，`chatter=0` 关闭进度和提示。Python 接口也接受该参数。
+- 默认 `chatter=2`，在交互终端用一条进度条显示所有线程的计算进度、耗时和预计剩余时间。按已处理的 SC 行数和像素数的乘积统计，包含整块跳过的像素，不含读写 FITS 的时间。设置 `chatter=1` 仅显示警告，`chatter=0` 关闭进度和提示。
 - 默认 `clobber=yes`，设为 `no` 可以保护已有文件。用 `--help` 查看完整参数。程序直接解析参数，不依赖 ScienceTools 的 PFILES 或交互提示。
 
 ## 计算优化
@@ -68,24 +86,6 @@ cargo test --release -- --include-ignored --nocapture
 |---:|---:|---:|---:|
 | 6 | 0 | 4.111 s | 3.176 s |
 | 4 | 8 | 1.015 s | 0.999 s |
-
-## Python
-
-```sh
-cargo build --release --features python
-# macOS 需要给动态库提供 Python 可识别的文件名，Linux 可直接使用生成的 .so
-if [ "$(uname)" = Darwin ]; then
-  ln -sf libgtltcubers.dylib target/release/libgtltcubers.so
-fi
-PYTHONPATH=target/release python3 - <<'PY'
-import libgtltcubers as gt
-gt.ltcube_phi("../tests/sc.fits", "../tests/3C279_gti.fits",
-              "target/python_cube.fits", order=6, thetabins=40,
-              phibins=0, zmax=90., nthreads=8)
-PY
-```
-
-切换回不带 python 特性的构建后，需重新启用该特性构建动态库。
 
 ## 源码依据
 

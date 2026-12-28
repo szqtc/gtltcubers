@@ -5,8 +5,6 @@ use rayon::prelude::*;
 use std::f64::consts::PI;
 use std::{path::Path, thread};
 mod output;
-#[cfg(feature = "python")]
-mod python;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Interval = (f64, f64);
 

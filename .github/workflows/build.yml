@@ -1,0 +1,66 @@
+name: Build binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-22.04
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+          - platform: macos-x86_64
+            runner: macos-15-intel
+          - platform: macos-arm64
+            runner: macos-15
+    env:
+      PACKAGE: gtltcubers-${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Build and test
+        run: |
+          cargo +stable build --locked --release --bin gtltcubers
+          cargo +stable test --locked --release
+
+      - name: Package CLI and verify archive
+        shell: bash
+        run: |
+          mkdir -p "target/dist/$PACKAGE"
+          cp target/release/gtltcubers README.md LICENSE "target/dist/$PACKAGE/"
+          cd target/dist
+          tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          shasum -a 256 "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
+          shasum -a 256 -c "$PACKAGE.tar.gz.sha256"
+          mkdir -p verify
+          tar -xzf "$PACKAGE.tar.gz" -C verify
+          "verify/$PACKAGE/gtltcubers" --version
+          "verify/$PACKAGE/gtltcubers" --help
+
+      - name: Upload binary and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            target/dist/*.tar.gz
+            target/dist/*.sha256
+          if-no-files-found: error
+          compression-level: 0
