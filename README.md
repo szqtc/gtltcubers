@@ -42,7 +42,7 @@ target/release/gtltcubers -e ../tests/3C279_gti.fits -s ../tests/sc.fits \
 输出含 EXPOSURE、WEIGHTED_EXPOSURE、CTHETABOUNDS、GTI 四个二进制表。
 对每行 SC，设时长为 T、与 GTI 的重叠时长为 G、LIVETIME 为 L。
 普通曝光累加 L × G/T，加权曝光再乘 L/T。无需额外筛除 IN_SAA。
-计算使用双精度，按 Fermitools CosineBinner 的方式每次累加后存入单精度。
+每个并行任务用临时 f64 缓冲区同时累加普通和加权曝光，处理完当前像素块的所有 SC 行后，才舍入一次并写回全局 f32 数组。FITS 的 COSBINS 仍用单精度 E 格式。每个活动任务的缓冲区大小为 16 × 块内像素数 × thetabins × (1 + phibins) 字节。默认配置下每块 256 个像素，约 160 KiB，8 个并行任务约 1.25 MiB。
 
 ```sh
 cargo test --release
@@ -53,10 +53,21 @@ cargo test --release -- --include-ignored --nocapture
 
 | 扩展 | 平均绝对差（秒） | 最大绝对差（秒） | 归一化绝对误差 |
 |---|---:|---:|---:|
-| EXPOSURE | 0.09952 | 2.28125 | 9.16 × 10⁻⁷ |
-| WEIGHTED_EXPOSURE | 0.08883 | 2.18750 | 8.98 × 10⁻⁷ |
+| EXPOSURE | 0.04836 | 0.96875 | 4.45 × 10⁻⁷ |
+| WEIGHTED_EXPOSURE | 0.04291 | 0.953125 | 4.34 × 10⁻⁷ |
 
 参考文件由 gtltsum 合并生成，分段累加可能导致浮点舍入差异。程序保留输入 GTI 的双精度时间，最后一个 STOP 比参考文件晚约 0.000173 秒。完整对比只覆盖 phibins=0，方位角分箱另用合成数据测试。
+
+### 长时间累加和耗时测试
+
+取 3C279 样例像素 18109 的第 35 号角度分箱（从 0 计数），将 17,560 次实际曝光贡献按原顺序重复 40 次，构造固定指向、每行 30 秒的 SC 文件。以 Python math.fsum 为基准，普通曝光约 18,934,502.38 秒。旧版逐次舍入误差为 +33,239.62 秒，新版写入 FITS 后误差为 −0.38 秒，与高精度求和后直接转 f32 一致。这是重复累加压力测试，不能据此推断真实全任务误差。
+
+本机 release 构建，8 线程，使用同一份 3C279 输入，zmax=90、thetabins=40，按三轮交替运行的端到端耗时中位数比较（包括 FITS 读写）。
+
+| order | phibins | 旧版 f32 累加 | 新版 f64 累加 |
+|---:|---:|---:|---:|
+| 6 | 0 | 4.111 s | 3.176 s |
+| 4 | 8 | 1.015 s | 0.999 s |
 
 ## Python
 

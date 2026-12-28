@@ -135,7 +135,7 @@ fn reference_3c279() {
             sum / x.len() as f64,
             sum / total
         );
-        assert!(sum / total < 1.1e-6 && max < 3.);
+        assert!(sum / total < 6e-7 && max < 1.5);
     }
     for col in ["CTHETA_MIN", "CTHETA_MAX"] {
         assert_eq!(
@@ -153,4 +153,66 @@ fn reference_3c279() {
         h.read_key::<String>(&mut f, "DATE-OBS").unwrap(),
         "2015-12-18T02:31:30.000000"
     );
+}
+
+#[test]
+fn small_contributions_survive_large_totals() {
+    // At 10^7 seconds each 0.25 s addition would disappear from an f32 sum.
+    let temp = tempfile::tempdir().unwrap();
+    let sc = temp.path().join("sc.fits");
+    let out = temp.path().join("out.fits");
+    let first = 10_000_000.;
+    let mut starts = vec![0.];
+    starts.extend((0..16).map(|i| first + i as f64));
+    let mut stops = starts[1..].to_vec();
+    stops.push(first + 16.);
+    let mut live = vec![0.25; starts.len()];
+    live[0] = first;
+    let zero = vec![0.; starts.len()];
+    let north = vec![90.; starts.len()];
+    table(
+        &sc,
+        "SC_DATA",
+        &[
+            ("START", &starts),
+            ("STOP", &stops),
+            ("LIVETIME", &live),
+            ("RA_SCZ", &zero),
+            ("DEC_SCZ", &north),
+            ("RA_SCX", &zero),
+            ("DEC_SCX", &zero),
+            ("RA_ZENITH", &zero),
+            ("DEC_ZENITH", &north),
+        ],
+    );
+    let mut config = Config {
+        order: 3,
+        thetabins: 4,
+        phibins: 3,
+        time: Some((0., first + 16.)),
+        ..Config::default()
+    };
+    for threads in [1, 5] {
+        config.nthreads = threads;
+        ltcube_main(sc.to_str().unwrap(), "", out.to_str().unwrap(), &config).unwrap();
+        let mut f = FitsFile::open(&out).unwrap();
+        for (ext, expected) in [
+            ("EXPOSURE", 10_000_004.),
+            ("WEIGHTED_EXPOSURE", 10_000_001.),
+        ] {
+            let dec = read(&mut f, ext, "DEC");
+            let bins = read(&mut f, ext, "COSBINS");
+            let (pixels, tail) = bins.as_chunks::<16>();
+            assert!(tail.is_empty());
+            assert_eq!(pixels.len(), dec.len());
+            for (d, pixel) in dec.iter().zip(pixels) {
+                if *d == 0. {
+                    continue;
+                }
+                let value = if *d > 0. { expected } else { 0. };
+                assert_eq!(pixel[..4].iter().sum::<f32>(), value);
+                assert_eq!(pixel[4..].iter().sum::<f32>(), value);
+            }
+        }
+    }
 }

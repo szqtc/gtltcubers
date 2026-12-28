@@ -246,10 +246,19 @@ impl HealpixCoordinates {
     }
 }
 
-// CosineBinner stores floats but promotes to double for each addition.
-fn add(v: &mut f32, dt: f64) {
-    *v = (*v as f64 + dt) as f32
+// Both values are always updated together. Keep them adjacent in the tile.
+#[derive(Default, Clone, Copy)]
+struct Exposure {
+    live: f64,
+    weighted: f64,
 }
+impl Exposure {
+    fn add(&mut self, row: &Spacecraft) {
+        self.live += row.live;
+        self.weighted += row.weighted;
+    }
+}
+
 fn phi_edges(bins: usize) -> Vec<f64> {
     (1..bins)
         .map(|i| (std::f64::consts::FRAC_PI_4 * i as f64 / bins as f64).tan())
@@ -300,8 +309,7 @@ fn ltcube_worker(
     c: &Config,
     rows: &[Spacecraft],
     dirs: &[Dir],
-    exp: &mut [f32],
-    weighted: &mut [f32],
+    sums: &mut [Exposure],
     edges: &[f64],
     progress: &ProgressBar,
 ) {
@@ -338,8 +346,7 @@ fn ltcube_worker(
                 }
                 let theta = (((1. - cos).sqrt() * n as f64) as usize).min(n - 1);
                 let k = i * stride + theta;
-                add(&mut exp[k], row.live);
-                add(&mut weighted[k], row.weighted);
+                sums[k].add(row);
                 if c.phibins > 0 {
                     let phi = if edges.is_empty() {
                         0
@@ -347,8 +354,7 @@ fn ltcube_worker(
                         phi_bin(p.dot(row.x).abs(), p.dot(row.y).abs(), edges)
                     };
                     let j = k + (1 + phi) * n;
-                    add(&mut exp[j], row.live);
-                    add(&mut weighted[j], row.weighted);
+                    sums[j].add(row);
                 }
             }
         }
@@ -442,7 +448,20 @@ pub fn ltcube_main(scfile: &str, evfile: &str, outfile: &str, c: &Config) -> Res
             .par_chunks(chunk)
             .zip(exp.par_chunks_mut(chunk * stride))
             .zip(weighted.par_chunks_mut(chunk * stride))
-            .for_each(|((dirs, e), w)| ltcube_worker(c, rows, dirs, e, w, &edges, &progress));
+            // Rayon reuses scratch within each job. No full-sized f64 map.
+            .for_each_init(
+                || vec![Exposure::default(); chunk * stride],
+                |scratch, ((dirs, e), w)| {
+                    let sums = &mut scratch[..e.len()];
+                    sums.fill(Exposure::default());
+                    ltcube_worker(c, rows, dirs, sums, &edges, &progress);
+                    // Round once after all SC files have contributed to this tile.
+                    for (sum, (live, weighted)) in sums.iter().zip(e.iter_mut().zip(w)) {
+                        *live = sum.live as f32;
+                        *weighted = sum.weighted as f32;
+                    }
+                },
+            );
     });
     progress.finish();
     output::write(out, c, &gti, &sky, &exp, &weighted)
