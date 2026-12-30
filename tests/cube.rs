@@ -91,8 +91,255 @@ fn partial_intervals_phi_and_threads() {
     assert_eq!(run(&c, ""), data);
     c.zmin = 50.;
     assert!(run(&c, "")[0].iter().all(|&v| v == 0.));
+    assert!(ltcube_main(sc.to_str().unwrap(), ev, out.to_str().unwrap(), &c).is_err());
+    c.time = None;
     c.clobber = false;
     assert!(ltcube_main(sc.to_str().unwrap(), ev, out.to_str().unwrap(), &c).is_err());
+}
+
+#[test]
+fn zenith_nadir_boundaries_and_extver() {
+    let temp = tempfile::tempdir().unwrap();
+    let sc_zen = temp.path().join("sc_zen.fits");
+    let sc_nadir = temp.path().join("sc_nadir.fits");
+    let out = temp.path().join("out.fits");
+    // Order 0 has equator pixels at (RA=0, DEC=0) and (RA=180, DEC=0).
+    table(
+        &sc_zen,
+        "SC_DATA",
+        &[
+            ("START", &[0.]),
+            ("STOP", &[10.]),
+            ("LIVETIME", &[10.]),
+            ("RA_SCZ", &[0.]),
+            ("DEC_SCZ", &[0.]),
+            ("RA_ZENITH", &[0.]),
+            ("DEC_ZENITH", &[0.]),
+        ],
+    );
+    table(
+        &sc_nadir,
+        "SC_DATA",
+        &[
+            ("START", &[0.]),
+            ("STOP", &[10.]),
+            ("LIVETIME", &[10.]),
+            ("RA_SCZ", &[180.]),
+            ("DEC_SCZ", &[0.]),
+            ("RA_ZENITH", &[0.]),
+            ("DEC_ZENITH", &[0.]),
+        ],
+    );
+    let mut c = Config {
+        order: 0,
+        thetabins: 4,
+        zmin: 0.,
+        zmax: 90.,
+        time: Some((0., 10.)),
+        chatter: 0,
+        ..Config::default()
+    };
+    ltcube_main(sc_zen.to_str().unwrap(), "", out.to_str().unwrap(), &c).unwrap();
+    let mut f = FitsFile::open(&out).unwrap();
+    let ra = read(&mut f, "EXPOSURE", "RA");
+    let dec = read(&mut f, "EXPOSURE", "DEC");
+    let bins = read(&mut f, "EXPOSURE", "COSBINS");
+    let pix0 = ra
+        .iter()
+        .zip(&dec)
+        .position(|(&r, &d)| r == 0. && d == 0.)
+        .unwrap();
+    assert_eq!(bins[pix0 * 4], 10.);
+    for ext in ["EXPOSURE", "WEIGHTED_EXPOSURE", "CTHETABOUNDS", "GTI"] {
+        assert_eq!(
+            f.hdu(ext)
+                .unwrap()
+                .read_key::<i64>(&mut f, "EXTVER")
+                .unwrap(),
+            1
+        );
+    }
+
+    c.zmin = 10.;
+    c.zmax = 180.;
+    ltcube_main(sc_nadir.to_str().unwrap(), "", out.to_str().unwrap(), &c).unwrap();
+    let mut f = FitsFile::open(&out).unwrap();
+    let bins = read(&mut f, "EXPOSURE", "COSBINS");
+    let pix180 = ra
+        .iter()
+        .zip(&dec)
+        .position(|(&r, &d)| r == 180. && d == 0.)
+        .unwrap();
+    assert_eq!(bins[pix180 * 4], 10.);
+}
+
+#[test]
+fn nonfinite_zenith_requires_an_active_cut_to_fail() {
+    let temp = tempfile::tempdir().unwrap();
+    let sc = temp.path().join("sc.fits");
+    let out = temp.path().join("out.fits");
+    table(
+        &sc,
+        "SC_DATA",
+        &[
+            ("START", &[0.]),
+            ("STOP", &[10.]),
+            ("LIVETIME", &[8.]),
+            ("RA_SCZ", &[0.]),
+            ("DEC_SCZ", &[0.]),
+            ("RA_ZENITH", &[f64::NAN]),
+            ("DEC_ZENITH", &[0.]),
+        ],
+    );
+    let run = |zmin, zmax| {
+        let c = Config {
+            order: 0,
+            thetabins: 4,
+            zmin,
+            zmax,
+            time: Some((0., 10.)),
+            chatter: 0,
+            ..Config::default()
+        };
+        ltcube_main(sc.to_str().unwrap(), "", out.to_str().unwrap(), &c)
+    };
+    run(0., 180.).unwrap();
+    let mut f = FitsFile::open(&out).unwrap();
+    // At order 0, pixel 4 points along SCZ (RA = Dec = 0).
+    assert_eq!(read(&mut f, "EXPOSURE", "COSBINS")[4 * 4], 8.);
+    assert_eq!(read(&mut f, "WEIGHTED_EXPOSURE", "COSBINS")[4 * 4], 6.4);
+    for (min, max) in [(0., 90.), (10., 180.), (10., 90.)] {
+        let err = run(min, max).unwrap_err();
+        assert!(err.to_string().contains("invalid SC pointing"));
+    }
+}
+
+#[test]
+fn rejects_nonfinite_pointing_and_invalid_output_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let sc_nan = temp.path().join("sc_nan.fits");
+    let sc_nan_unused = temp.path().join("sc_nan_unused.fits");
+    let out = temp.path().join("out.fits");
+    table(
+        &sc_nan,
+        "SC_DATA",
+        &[
+            ("START", &[0.]),
+            ("STOP", &[10.]),
+            ("LIVETIME", &[10.]),
+            ("RA_SCZ", &[f64::NAN]),
+            ("DEC_SCZ", &[0.]),
+            ("RA_ZENITH", &[f64::NAN]),
+            ("DEC_ZENITH", &[0.]),
+        ],
+    );
+    table(
+        &sc_nan_unused,
+        "SC_DATA",
+        &[
+            ("START", &[0., 10.]),
+            ("STOP", &[10., 20.]),
+            ("LIVETIME", &[0., 10.]),
+            ("RA_SCZ", &[f64::NAN, 0.]),
+            ("DEC_SCZ", &[0., 0.]),
+            ("RA_ZENITH", &[f64::NAN, 0.]),
+            ("DEC_ZENITH", &[0., 0.]),
+        ],
+    );
+    let c = Config {
+        order: 0,
+        thetabins: 4,
+        zmax: 90.,
+        time: Some((0., 20.)),
+        chatter: 0,
+        ..Config::default()
+    };
+    assert!(ltcube_main(sc_nan.to_str().unwrap(), "", out.to_str().unwrap(), &c).is_err());
+    ltcube_main(
+        sc_nan_unused.to_str().unwrap(),
+        "",
+        out.to_str().unwrap(),
+        &c,
+    )
+    .unwrap();
+
+    // Upfront output path validation rejects invalid targets before reading inputs.
+    let missing_sc = temp.path().join("does_not_exist.fits");
+    for (bad_out, expected_err) in [
+        ("".to_owned(), "missing output filename"),
+        (temp.path().to_str().unwrap().to_owned(), "directory"),
+        (
+            format!("{}/", temp.path().join("cube.fits").display()),
+            "missing output filename",
+        ),
+        (
+            temp.path()
+                .join("missing_dir")
+                .join("cube.fits")
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            "No such file",
+        ),
+    ] {
+        let err = ltcube_main(missing_sc.to_str().unwrap(), "", &bad_out, &c)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.to_lowercase().contains(&expected_err.to_lowercase()),
+            "unexpected error for outfile={bad_out:?}: {err}"
+        );
+    }
+
+    // CLI integration: option values with '=' are preserved, and evfile+tmin/tmax conflicts fail.
+    let bin = env!("CARGO_BIN_EXE_gtltcubers");
+    let eq_out = temp.path().join("a=b.fits");
+    let status = std::process::Command::new(bin)
+        .args([
+            "-s",
+            sc_nan_unused.to_str().unwrap(),
+            "--tmin",
+            "0",
+            "--tmax",
+            "20",
+            "-o",
+            "a=b.fits",
+            "-r",
+            "0",
+            "-t",
+            "4",
+            "--chatter",
+            "0",
+        ])
+        .current_dir(temp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(eq_out.exists());
+    assert!(!temp.path().join("--a=b.fits").exists());
+
+    let ev = temp.path().join("ev.fits");
+    table(&ev, "GTI", &[("START", &[0.]), ("STOP", &[20.])]);
+    let conflict = std::process::Command::new(bin)
+        .args([
+            format!("scfile={}", sc_nan_unused.display()),
+            format!("evfile={}", ev.display()),
+            "tmin=0".into(),
+            "tmax=20".into(),
+            format!("outfile={}", out.display()),
+        ])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    let partial_time = std::process::Command::new(bin)
+        .args([
+            format!("scfile={}", sc_nan_unused.display()),
+            "tmin=0".into(),
+            format!("outfile={}", out.display()),
+        ])
+        .output()
+        .unwrap();
+    assert!(!partial_time.status.success());
 }
 
 #[test]

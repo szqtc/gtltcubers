@@ -68,6 +68,9 @@ impl Dir {
     fn dot(self, b: Self) -> f64 {
         self.0 * b.0 + self.1 * b.1 + self.2 * b.2
     }
+    fn is_finite(self) -> bool {
+        self.0.is_finite() && self.1.is_finite() && self.2.is_finite()
+    }
     fn cross(self, b: Self) -> Self {
         Self(
             self.1 * b.2 - self.2 * b.1,
@@ -186,6 +189,7 @@ impl Spacecraft {
                 .collect())
         };
         let z = dirs("SCZ")?;
+        let use_zenith = c.zmin > 0. || c.zmax < 180.;
         let zen = dirs("ZENITH")?;
         let x = if c.phibins > 0 {
             Some(dirs("SCX")?)
@@ -207,6 +211,12 @@ impl Spacecraft {
                 continue;
             }
             let x = x.as_ref().map_or(Dir::default(), |v| v[i]);
+            if !z[i].is_finite()
+                || (use_zenith && !zen[i].is_finite())
+                || (c.phibins > 0 && !x.is_finite())
+            {
+                return Err(format!("invalid SC pointing at row {}", i + 1).into());
+            }
             let y = z[i].cross(x);
             let live = l * (dt / (b - a));
             rows.push(Self {
@@ -311,9 +321,17 @@ fn ltcube_worker(
     edges: &[f64],
     progress: &ProgressBar,
 ) {
-    let low = c.zmax.to_radians().cos();
-    let high = c.zmin.to_radians().cos();
-    let cut = low > -1. || high < 1.;
+    let low = if c.zmax < 180. {
+        c.zmax.to_radians().cos()
+    } else {
+        f64::NEG_INFINITY
+    };
+    let high = if c.zmin > 0. {
+        c.zmin.to_radians().cos()
+    } else {
+        f64::INFINITY
+    };
+    let cut = low.is_finite() || high.is_finite();
     let n = c.thetabins;
     let stride = n * (1 + c.phibins);
     let (center, radius) = tile_bounds(dirs);
@@ -334,15 +352,15 @@ fn ltcube_worker(
             for (i, &p) in dirs.iter().enumerate() {
                 if check_zen {
                     let zen = p.dot(row.zen);
-                    if zen <= low || zen >= high {
+                    if !(zen > low && zen < high) {
                         continue;
                     }
                 }
                 let cos = p.dot(row.z);
-                if cos <= 0. {
+                if !cos.is_finite() || cos <= 0. {
                     continue;
                 }
-                let theta = (((1. - cos).sqrt() * n as f64) as usize).min(n - 1);
+                let theta = (((1. - cos).max(0.).sqrt() * n as f64) as usize).min(n - 1);
                 let k = i * stride + theta;
                 sums[k].add(row);
                 if c.phibins > 0 {
@@ -377,27 +395,49 @@ pub fn ltcube_main(scfile: &str, evfile: &str, outfile: &str, c: &Config) -> Res
         .filter(|&v| v <= i32::MAX as usize / 4)
         .ok_or("too many bins")?;
     let out = Path::new(outfile);
+    if outfile.is_empty() || outfile.ends_with(std::path::is_separator) || out.file_name().is_none()
+    {
+        return Err("missing output filename".into());
+    }
+    let out_dir = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let sc_files = input_files(scfile)?;
     let ev_files = if evfile.is_empty() || evfile.eq_ignore_ascii_case("none") {
         vec![]
     } else {
+        if c.time.is_some() {
+            return Err("choose evfile or tmin/tmax".into());
+        }
         input_files(evfile)?
     };
-    if out.exists() {
-        if !c.clobber {
-            return Err("output exists (clobber=no)".into());
-        }
-        let output = out.canonicalize()?;
-        for input in sc_files.iter().chain(&ev_files).map(String::as_str).chain(
-            [scfile, evfile]
-                .into_iter()
-                .filter_map(|s| s.strip_prefix('@')),
-        ) {
-            if Path::new(input).canonicalize()? == output {
-                return Err("output would overwrite input".into());
+    match std::fs::symlink_metadata(out) {
+        Ok(meta) => {
+            if meta.is_dir() || out.is_dir() {
+                return Err("output path is a directory".into());
+            }
+            if !c.clobber {
+                return Err("output exists (clobber=no)".into());
+            }
+            if out.exists() {
+                let output = out.canonicalize()?;
+                for input in sc_files.iter().chain(&ev_files).map(String::as_str).chain(
+                    [scfile, evfile]
+                        .into_iter()
+                        .filter_map(|s| s.strip_prefix('@')),
+                ) {
+                    if Path::new(input).canonicalize()? == output {
+                        return Err("output would overwrite input".into());
+                    }
+                }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
+    // Verify the output directory exists and is writable before heavy work.
+    drop(tempfile::NamedTempFile::new_in(out_dir)?);
     let gti = GoodTimeIntervals::read_files(&ev_files, c)?;
     let mut rows = Vec::new();
     for file in sc_files {

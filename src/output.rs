@@ -75,7 +75,11 @@ pub(super) fn write(
 ) -> Result<()> {
     let start = gti.0[0].0;
     let stop = gti.0.last().unwrap().1;
-    let tmp = tempfile::NamedTempFile::new_in(out.parent().unwrap_or(Path::new(".")))?;
+    let out_dir = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let tmp = tempfile::NamedTempFile::new_in(out_dir)?;
     let mut f = FitsFile::create(tmp.path()).overwrite().open()?;
     let h = f.primary_hdu()?;
     h.write_key(&mut f, "VERSION", c.file_version.as_str())?;
@@ -154,6 +158,7 @@ pub(super) fn write(
     h.write_col(&mut f, "CTHETA_MAX", &edges[..n])?;
     common(&mut f, &h, start, stop)?;
     h.write_key(&mut f, "HDUCLASS", "OGIP")?;
+    h.write_key(&mut f, "EXTVER", 1i64)?;
     let h = f.create_table(
         "GTI",
         &[
@@ -174,6 +179,7 @@ pub(super) fn write(
     ] {
         h.write_key(&mut f, k, v)?
     }
+    h.write_key(&mut f, "EXTVER", 1i64)?;
     precise(&mut f, "TELAPSE", stop - start)?;
     precise(&mut f, "ONTIME", gti.0.iter().map(|(a, b)| b - a).sum())?;
     for i in 0..f.num_hdus()? {
